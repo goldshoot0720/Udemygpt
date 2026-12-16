@@ -9,6 +9,7 @@ Signing needs an AMO unlisted-signing credential. Supply it either way:
     export AMO_JWT_ISSUER='user:xxxx:yy' AMO_JWT_SECRET='...'
     python3 scripts/build_release.py --key-file ~/.config/udemy-bilingual/amo-key.txt
 
+Use --signed-sha256 to build from a locally signed XPI without contacting AMO.
 Use --verify-only to check a downloaded release against the checkout without AMO.
 The key file is read from outside this repository and is never written to it.
 An incomplete release exits with an error. Pass --unsigned-only explicitly for local testing.
@@ -166,6 +167,7 @@ def main():
                       help='retrieve a fresh signed XPI from AMO even when a cached copy exists')
     mode.add_argument('--unsigned-only', action='store_true', help='local testing only: skip the release signing step')
     mode.add_argument('--verify-only', action='store_true', help='check an existing release without signing or writing files')
+    mode.add_argument('--signed-sha256', help='require this SHA-256 for the pre-signed XPI and never access AMO')
     args = parser.parse_args()
 
     version = json.loads((ROOT / 'udemy-bilingual/manifest.json').read_text(encoding='utf-8'))['version']
@@ -182,7 +184,12 @@ def main():
 
     signed = output / f'udemy-bilingual-firefox-{version}-signed.xpi'
     unsigned = output / f'udemy-bilingual-firefox-{version}-UNSIGNED-DO-NOT-INSTALL.xpi'
-    issuer, secret = read_credentials(args.key_file)
+    if args.signed_sha256 is not None:
+        if not signed.is_file() or hashlib.sha256(signed.read_bytes()).hexdigest() != args.signed_sha256:
+            raise SystemExit('缺少本機簽章檔或 SHA-256 不符，停止發布。')
+        issuer, secret = None, None
+    else:
+        issuer, secret = read_credentials(args.key_file)
     if issuer and secret:
         registered = version_info(version, token(issuer, secret))
         with tempfile.TemporaryDirectory(dir=output) as tmp:

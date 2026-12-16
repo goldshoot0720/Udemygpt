@@ -1,148 +1,154 @@
 #!/usr/bin/env python3
-"""Build, sign, commit, push and publish a GitHub Release in one command.
+"""Sign Firefox locally, hand a draft to GitHub Actions and verify its release.
 
-The chain is strictly ordered so a failure never leaves a half-published release:
-    1. run every test in tests/
-    2. build all browser packages into dist/v版本/ (scripts/build_release.py)
-    3. require BOTH udemy-bilingual-firefox-版本-UNSIGNED-DO-NOT-INSTALL.xpi and -signed.xpi
-    4. recompute SHA256SUMS.txt over every asset
-    5. git add + commit + push origin main
-    6. gh release create v版本 --notes-file releases/v版本.md dist/v版本/*
+    python3 scripts/publish_release.py
+    python3 scripts/publish_release.py --dry-run  # local tests and signing only
 
-A release always ships both XPI flavours. If AMO signing is still queued, step 3
-fails and nothing is committed or published; rerun later to resume.
-
-Signing credentials are read from AMO_JWT_ISSUER / AMO_JWT_SECRET or from a
-two-line key file outside this repository. Neither is ever written into the repo.
-
-Usage:
-    python3 scripts/publish_release.py --key-file ~/.config/udemy-bilingual/amo-key.txt
-    python3 scripts/publish_release.py --key-file <path> --skip-tests
-    python3 scripts/publish_release.py --dry-run          # everything except git/gh
+Use --paths to specify the files to commit. Without it only the extension and
+versioned notes are selected. Repeating the command resumes a matching draft
+or verifies an existing release without modifying it.
 """
 import argparse
 import hashlib
 import json
-import shutil
+from pathlib import Path
+import re
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
 
-ROOT = Path(__file__).resolve().parent.parent
-TRACKED_PATHS = ('udemy-bilingual', 'scripts', 'tests', 'releases', 'README.md', 'ONLINE-WORKFLOW.md')
+from build_release import ROOT, verify_release
 
 
-def run(command, cwd=ROOT, check=True):
-    print(f'$ {" ".join(str(part) for part in command)}')
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
-    if result.stdout.strip():
-        print(result.stdout.strip())
-    if check and result.returncode != 0:
-        print(result.stderr.strip(), file=sys.stderr)
-        raise SystemExit(f'指令失敗（exit {result.returncode}）：{" ".join(str(p) for p in command)}')
-    return result
+def run(command, cwd=ROOT):
+    print('$', *command, flush=True)
+    subprocess.run(command, cwd=cwd, check=True)
+
+
+def read(*command):
+    return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
 def run_tests():
-    test = ROOT / 'tests/extension-packages.test.py'
-    print('== 1/6 執行測試 ==')
-    run([sys.executable, str(test.relative_to(ROOT))])
-    for path in sorted((ROOT / 'tests').glob('*.test.cjs')):
-        run(['node', path.name], cwd=ROOT / 'tests')
+    for test in sorted((ROOT / 'tests').glob('*.test.py')):
+        run([sys.executable, str(test.relative_to(ROOT))])
+    for test in sorted((ROOT / 'tests').glob('*.test.cjs')):
+        run(['node', test.name], cwd=ROOT / 'tests')
 
 
-def build(version, key_file, skip_tests):
-    print('== 2/6 建置套件 ==')
-    output = ROOT / 'dist' / f'v{version}'
-    command = [sys.executable, str((ROOT / 'scripts/build_release.py').relative_to(ROOT))]
-    if key_file:
-        command += ['--key-file', str(key_file)]
-    run(command)
-    return output
+def release_info(tag):
+    # An API failure must stop the release, not be treated as an unused version.
+    pages = json.loads(read('gh', 'api', '--paginate', '--slurp',
+                            'repos/{owner}/{repo}/releases?per_page=100'))
+    matches = [item for page in pages for item in page if item['tag_name'] == tag]
+    if len(matches) > 1:
+        raise SystemExit(f'{tag} 有多份 Release，請先確認草稿。')
+    return matches[0] if matches else None
 
 
-def require_both_xpi(output, version):
-    print('== 3/6 檢查雙版本 XPI ==')
-    for suffix in ('-UNSIGNED-DO-NOT-INSTALL', '-signed'):
-        path = output / f'udemy-bilingual-firefox-{version}{suffix}.xpi'
-        if not path.exists():
-            raise SystemExit(f'缺少 {path.name}，發布中止（每個 Release 必須同時有簽署與未簽署兩支 XPI）。')
-        print(f'  {path.name}  {hashlib.sha256(path.read_bytes()).hexdigest()}')
-    unsigned = output / f'udemy-bilingual-firefox-{version}-UNSIGNED-DO-NOT-INSTALL.xpi'
-    firefox_zip = output / f'udemy-bilingual-firefox-{version}.zip'
-    if unsigned.read_bytes() != firefox_zip.read_bytes():
-        raise SystemExit('未簽署 XPI 與 Firefox ZIP 內容不一致，中止。')
+def remote_sha(ref):
+    line = read('git', 'ls-remote', 'origin', ref)
+    return line.partition('\t')[0]
 
 
-def write_checksums(output):
-    print('== 4/6 重算校驗碼 ==')
-    sums = output / 'SHA256SUMS.txt'
-    assets = sorted(path for path in output.iterdir() if path.name not in {sums.name, '.DS_Store'})
-    lines = [f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}' for path in assets]
-    sums.write_text('\n'.join(lines) + '\n', encoding='utf-8')
-    for line in lines:
-        print(f'  {line}')
+def commit_and_push(paths, message):
+    run(['git', 'add', '--', *paths])
+    if read('git', 'diff', '--cached', '--name-only', '--', *paths):
+        run(['git', 'commit', '--only', '-m', message, '--', *paths])
+    if read('git', 'status', '--porcelain', '--', 'udemy-bilingual'):
+        raise SystemExit('仍有未提交的擴充功能檔案，請核對 --paths。')
+    sha = read('git', 'rev-parse', 'HEAD')
+    run(['git', 'push', 'origin', 'main'])
+    if remote_sha('refs/heads/main') != sha:
+        raise SystemExit('遠端 main 與本機提交不一致，停止發布。')
+    return sha
 
 
-def commit_and_push(version, message, paths):
-    print('== 5/6 提交並推送 ==')
-    run(['git', 'add', '--'] + [str(p) for p in paths])
-    staged = run(['git', 'diff', '--cached', '--quiet'], check=False)
-    if staged.returncode == 0:
-        print('  沒有變更可提交，沿用上一個 commit。')
-    else:
-        run(['git', 'commit', '-m', message])
-    branch = run(['git', 'rev-parse', '--abbrev-ref', 'HEAD']).stdout.strip()
-    run(['git', 'push', 'origin', branch])
-
-
-def publish(version, output, notes_file, paths):
-    print('== 6/6 建立 GitHub Release ==')
+def prepare_draft(version, sha, notes, signed, digest):
     tag = f'v{version}'
-    if run(['gh', 'release', 'view', tag], check=False).returncode == 0:
-        print(f'  {tag} 已存在，改為補上最新資產。')
-        assets = [str(p) for p in sorted(output.iterdir()) if p.name != '.DS_Store']
-        run(['gh', 'release', 'upload', tag, '--clobber'] + assets)
+    tag_sha = remote_sha(f'refs/tags/{tag}')
+    if tag_sha and tag_sha != sha:
+        raise SystemExit(f'{tag} 標籤已指向其他提交，停止上傳。')
+    release = release_info(tag)
+    if not release:
+        run(['gh', 'release', 'create', tag, '--draft', '--target', sha,
+             '--title', f'udemy-bilingual {version}', '--notes-file', str(notes), str(signed)])
         return
-    command = ['gh', 'release', 'create', tag, '--title', f'udemy-bilingual {version}',
-               '--notes-file', str(notes_file)]
-    command += [str(p) for p in sorted(output.iterdir()) if p.name != '.DS_Store']
-    run(command)
+    if not release['draft'] or release['target_commitish'] != sha:
+        raise SystemExit(f'{tag} 已發布或草稿指向不同提交，停止上傳。')
+    existing = next((a for a in release['assets'] if a['name'] == signed.name), None)
+    if existing is None:
+        run(['gh', 'release', 'upload', tag, str(signed)])
+    elif existing['state'] != 'uploaded' or existing['digest'] != f'sha256:{digest}':
+        raise SystemExit('草稿的簽章檔與本機不符，保留原檔並停止發布。')
+
+
+def dispatch(version, digest):
+    result = read('gh', 'workflow', 'run', 'release.yml', '--ref', 'main',
+                  '-f', f'version={version}', '-f', f'signed_sha256={digest}')
+    print(result, flush=True)
+    match = re.search(r'/actions/runs/(\d+)', result)
+    if not match:
+        raise SystemExit('已送出 Release 工作流程，但 gh 未回傳執行網址。請在 Actions 確認結果。')
+    run(['gh', 'run', 'watch', match[1], '--exit-status', '--compact'])
+
+
+def verify_public(version, digest=None, sha=None):
+    tag = f'v{version}'
+    release = release_info(tag)
+    if not release or release['draft']:
+        raise SystemExit(f'{tag} 尚未公開發布。')
+    if sha and remote_sha(f'refs/tags/{tag}') != sha:
+        raise SystemExit(f'{tag} 標籤與簽署時的提交不一致。')
+    with tempfile.TemporaryDirectory() as tmp:
+        run(['gh', 'release', 'download', tag, '--dir', tmp])
+        verify_release(Path(tmp), version)
+        signed = Path(tmp) / f'udemy-bilingual-firefox-{version}-signed.xpi'
+        if digest and hashlib.sha256(signed.read_bytes()).hexdigest() != digest:
+            raise SystemExit('發布的 XPI 與本機簽章檔不符。')
+    print('已驗證發布檔案', release['html_url'])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--key-file', help='AMO issuer/secret key file kept outside this repository')
+    parser.add_argument('--key-file', default='~/.config/udemy-bilingual/amo-key.txt')
     parser.add_argument('--notes', help='release notes file; defaults to releases/v版本.md')
-    parser.add_argument('--message', help='commit message; defaults to a summary of the version')
-    parser.add_argument('--paths', nargs='*', default=list(TRACKED_PATHS), help='tracked paths to stage')
-    parser.add_argument('--skip-tests', action='store_true', help='skip the test suite (not recommended)')
-    parser.add_argument('--dry-run', action='store_true', help='build and check only; no git or gh')
+    parser.add_argument('--message', help='commit message')
+    parser.add_argument('--paths', nargs='+', help='exact paths to commit instead of the default selection')
+    parser.add_argument('--skip-tests', action='store_true', help='skip local tests only')
+    parser.add_argument('--dry-run', action='store_true', help='test, sign and verify without Git or GitHub writes')
     args = parser.parse_args()
-
-    if not shutil.which('gh'):
-        raise SystemExit('找不到 gh CLI，請先安裝 GitHub CLI。')
-    version = json.loads((ROOT / 'udemy-bilingual/manifest.json').read_text(encoding='utf-8'))['version']
-    output = ROOT / 'dist' / f'v{version}'
-    notes = Path(args.notes).expanduser() if args.notes else ROOT / 'releases' / f'v{version}.md'
-    if not notes.exists():
-        raise SystemExit(f'找不到發布說明檔：{notes}')
-
+    version = json.loads((ROOT / 'udemy-bilingual/manifest.json').read_text())['version']
+    tag = f'v{version}'
+    notes = Path(args.notes).expanduser().resolve() if args.notes else ROOT / 'releases' / f'{tag}.md'
+    if not args.dry_run:
+        release = release_info(tag)
+        if release and not release['draft']:
+            verify_public(version)
+            return
+        if read('git', 'branch', '--show-current') != 'main':
+            raise SystemExit('請從 main 執行正式發布。')
+        if not notes.is_file():
+            raise SystemExit(f'找不到發布說明檔 {notes}')
     if not args.skip_tests:
         run_tests()
-    build(version, args.key_file, args.skip_tests)
-    require_both_xpi(output, version)
-    write_checksums(output)
+    run([sys.executable, '-u', 'scripts/build_release.py', '--key-file', str(Path(args.key_file).expanduser())])
+    output = ROOT / 'dist' / tag
+    verify_release(output, version)
     if args.dry_run:
-        print(f'\n[dry-run] dist/v{version} 已就緒，未執行 git 與 gh。')
-        return 0
+        print(f'{tag} 已在本機驗證，未提交或發布。')
+        return
 
-    message = args.message or f'發布 udemy-bilingual {version}：簽署與未簽署雙版本 XPI'
-    commit_and_push(version, message, args.paths)
-    publish(version, output, notes, args.paths)
-    print(f'\n完成：https://github.com/goldshoot0720/Udemygpt/releases/tag/v{version}')
-    return 0
+    signed = output / f'udemy-bilingual-firefox-{version}-signed.xpi'
+    digest = hashlib.sha256(signed.read_bytes()).hexdigest()
+    paths = args.paths or ['udemy-bilingual']
+    if not args.paths and notes.is_relative_to(ROOT):
+        paths.append(str(notes.relative_to(ROOT)))
+    sha = commit_and_push(paths, args.message or f'準備發布 udemy-bilingual {version}')
+    prepare_draft(version, sha, notes, signed, digest)
+    dispatch(version, digest)
+    verify_public(version, digest, sha)
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    main()

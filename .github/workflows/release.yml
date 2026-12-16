@@ -1,6 +1,6 @@
 name: Release
 
-# Publishing locally also creates a tag. Verify that release without signing it again.
+# Only the local publisher talks to AMO. Actions finishes a pinned draft or verifies a published release.
 
 on:
   push:
@@ -11,12 +11,16 @@ on:
         description: '版本號，必須與 udemy-bilingual/manifest.json 一致（留空則以 manifest 為準）'
         required: false
         default: ''
+      signed_sha256:
+        description: '本機簽章 XPI 的 SHA-256。發布草稿時必填，已發布版本可留空。'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -57,10 +61,10 @@ jobs:
       - name: 執行測試
         run: |
           set -euo pipefail
-          python3 tests/extension-packages.test.py
+          for test in tests/*.test.py; do python3 "$test"; done
           for test in tests/*.test.cjs; do (cd tests && node "$(basename "$test")"); done
 
-      - name: 檢查同版 Release 與簽章檔
+      - name: 下載已發布套件或本機簽署的草稿
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -68,44 +72,33 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          signed="udemy-bilingual-firefox-$VERSION-signed.xpi"
-          # A failed API call must not be mistaken for an absent release.
-          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -r --arg tag "$tag" --arg signed "$signed" '
-              .[] | select(.tag_name == $tag) |
-              if .draft == false then "published"
-              elif any(.assets[]; .name == $signed and .state == "uploaded") then "signed-draft"
-              else "draft" end')
-          case "$state" in
-            published) gh release download "$tag" --dir "dist/$tag" ;;
-            signed-draft) gh release download "$tag" --dir "dist/$tag" --pattern "$signed" ;;
-            draft|"") ;;
-            *) echo "::error::同一版本有多個 Release，請先確認 $tag" ; exit 1 ;;
-          esac
-          echo "state=${state:-new}" >> "$GITHUB_OUTPUT"
-
-      - name: 使用草稿中的同版簽章檔建置
-        if: steps.release.outputs.state == 'signed-draft'
-        run: python3 -u scripts/build_release.py
-
-      - name: 建置並向 AMO 送出簽署
-        if: steps.release.outputs.state == 'new' || steps.release.outputs.state == 'draft'
-        env:
-          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$AMO_JWT_ISSUER" || -z "$AMO_JWT_SECRET" ]]; then
-            echo "::error::找不到同版簽章檔，且 AMO_JWT_ISSUER 或 AMO_JWT_SECRET 未設定。請依 AGENTS.md 在本機簽署，將 -signed.xpi 上傳至同版草稿後重新執行。"
+          release=$(gh release view "$tag" --json isDraft,targetCommitish) || {
+            echo "::error::找不到 $tag 或無法讀取，請確認已在本機執行 scripts/publish_release.py。"
             exit 1
+          }
+          if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+            gh release download "$tag" --dir "dist/$tag"
+            echo "state=published" >> "$GITHUB_OUTPUT"
+          else
+            if [[ $(jq -r .targetCommitish <<< "$release") != "$GITHUB_SHA" ]]; then
+              echo "::error::草稿的目標提交與本次執行不同，停止發布。"
+              exit 1
+            fi
+            gh release download "$tag" --dir "dist/$tag" --pattern "udemy-bilingual-firefox-$VERSION-signed.xpi"
+            echo "state=draft" >> "$GITHUB_OUTPUT"
           fi
-          python3 -u scripts/build_release.py --timeout 600000
+
+      - name: 核對本機簽章檔並建置其餘套件
+        if: steps.release.outputs.state == 'draft'
+        env:
+          SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+        run: python3 -u scripts/build_release.py --signed-sha256 "$SIGNED_SHA256"
 
       - name: 驗證雙版本 XPI、套件內容和 SHA-256
         run: python3 scripts/build_release.py --verify-only
 
       - name: 上傳簽署與未簽署套件
-        if: steps.release.outputs.state != 'published'
+        if: steps.release.outputs.state == 'draft'
         uses: actions/upload-artifact@v4
         with:
           name: udemy-bilingual-${{ steps.version.outputs.version }}
@@ -116,25 +109,26 @@ jobs:
             dist/v${{ steps.version.outputs.version }}/INSTALL.md
           retention-days: 90
 
-      - name: 建立或完成 GitHub Release
-        if: steps.release.outputs.state != 'published'
+      - name: 補齊草稿並發布 GitHub Release
+        if: steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
-          STATE: ${{ steps.release.outputs.state }}
         run: |
           set -euo pipefail
-          notes="releases/v$VERSION.md"
-          test -f "$notes" || { echo "找不到發布說明 $notes" >&2; exit 1; }
-          assets=("dist/v$VERSION/"{*.zip,*.xpi,INSTALL.md,SHA256SUMS.txt})
-          if [[ "$STATE" == new ]]; then
-            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "udemy-bilingual $VERSION" \
-              --notes-file "$notes" "${assets[@]}"
-          else
-            [[ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" == true ]]
-            gh release upload "v$VERSION" "${assets[@]}" --clobber
-            gh release edit "v$VERSION" --draft=false --target "$GITHUB_SHA" --notes-file "$notes"
-          fi
+          tag="v$VERSION"
+          cd "dist/$tag"
+          gh release view "$tag" --json isDraft,targetCommitish |
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha'
+          # Keep the locally signed XPI intact, including when resuming a partial upload.
+          gh release upload "$tag" *.zip *-UNSIGNED-DO-NOT-INSTALL.xpi INSTALL.md SHA256SUMS.txt --clobber
+          gh release view "$tag" --json isDraft,targetCommitish,assets |
+            jq -er --arg sha "$GITHUB_SHA" '
+              select(.isDraft and .targetCommitish == $sha) |
+              .assets[] | (.digest | ltrimstr("sha256:")) + "  " + .name' |
+            sort > "$RUNNER_TEMP/uploaded.txt"
+          sha256sum *.zip *.xpi INSTALL.md SHA256SUMS.txt | sort | diff -u "$RUNNER_TEMP/uploaded.txt" -
+          gh release edit "$tag" --draft=false --target "$GITHUB_SHA"
 
       - name: 發布摘要
         env:

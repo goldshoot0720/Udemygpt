@@ -32,16 +32,18 @@
 
 只提交本次要求的變更，包含相關的課程翻譯、對齊、擴充功能程式碼、測試、文件或使用者點名的檔案。保留工作區內未追蹤的 `.workbuddy-ai/`、`bun-deck/`、`bun-tutorial/`、`lottery-trust-plan.html`、`public/`、`scripts/scan_glued.py`，以及故事與合約草案。
 
-## GitHub Release
+## 新版本自動發布
 
-使用者說「自動releases」或「自動發布」時，依 `udemy-bilingual/manifest.json` 的版本準備 `releases/v<版本>.md`，執行測試並建置套件。確認上述兩份 Firefox XPI 通過驗證後，從本次已推送的提交發布 GitHub Release。附上兩份 XPI、各瀏覽器 ZIP、`INSTALL.md` 和 `SHA256SUMS.txt`，核對發布檔案並回覆連結。
+以後建立擴充功能新版本，或使用者要求「自動releases」「自動發布」時，先在本機向 Mozilla 申請簽署，再由 GitHub Actions 公開發布。只修改文件、測試或發布流程時維持原版號，不另發新版。
 
-### GitHub Actions 顯示缺少 AMO 憑證
+1. 在 `main` 確認 `udemy-bilingual/manifest.json` 的新版本號，準備 `releases/v<版本>.md`。核對這次要提交的檔案。使用 `python3 scripts/publish_release.py` 一次完成下列流程。預設只提交擴充功能目錄和同版發布說明，需要精確指定範圍時用 `--paths` 列出本次所有檔案。
+2. 腳本先跑測試，使用本機 `~/.config/udemy-bilingual/amo-key.txt` 透過 AMO 取得正式簽章，再驗證兩份 XPI、Firefox ZIP 和校驗碼。金鑰只留在本機，不放進 Git、GitHub Actions Secrets、草稿或紀錄。簽署失敗時依上方 AMO 排隊或 HTTP 403 步驟處理。
+3. 本機腳本提交並推送至 `origin/main`，以遠端確認過的提交雜湊建立同版 Release 草稿。只上傳 `-signed.xpi`，再把版本號與簽章檔的 SHA-256 傳給 `.github/workflows/release.yml`。不要預先推送版本標籤或從本機直接公開 Release。
+4. Actions 核對草稿的目標提交、版本及本機簽章檔雜湊，使用該檔離線建置其餘套件。執行 `python3 scripts/build_release.py --verify-only` 驗證內容後，補齊四份 ZIP、未簽章 XPI、`INSTALL.md` 和 `SHA256SUMS.txt`。確認草稿上的八份檔案與本次建置的 SHA-256 全部一致後才公開。Actions 不讀取 AMO 憑證，也不重新簽署。
+5. 腳本等待本次 Actions 執行成功，確認標籤指向預期提交，重新下載並驗證公開檔案。回覆 Release 連結、Actions 結果及正式簽章版安裝方式。
 
-本機發布 Release 會建立標籤，可能再觸發一次 `.github/workflows/release.yml`。先確認同版 Release 的狀態，再決定是否需要簽署。
+### 中斷、重跑與缺少 AMO 憑證
 
-- **已發布**時，Actions 下載該版八份檔案，執行 `python3 scripts/build_release.py --verify-only`。檢查 SHA-256、兩份 XPI、Firefox ZIP 和各瀏覽器套件與原始碼是否相符。此流程不讀取 AMO 憑證、不重簽、不覆寫發布檔。驗證失敗時先處理缺檔或內容差異。
-- **草稿已有同版簽章檔**時，Actions 使用草稿的 `-signed.xpi` 建置其餘套件，通過相同檢查後才發布。若尚未設定雲端簽署，在本機依上方步驟取得簽章檔，將它上傳到對應版本的 GitHub Release 草稿，再從包含本次程式碼的分支執行 Release 工作流程。
-- **沒有可用簽章檔**時，雲端簽署需要同時具備 `AMO_JWT_ISSUER` 和 `AMO_JWT_SECRET` 兩項 Actions Secrets。缺任一項就停止發布，改用本機簽署。保留本機金鑰檔，不把金鑰寫進儲存庫、命令列參數、紀錄或發布檔。
-
-修復工作流程後，使用 `gh workflow run release.yml --ref main -f version=<版本>` 從更新後的 `main` 驗證，確認該次執行成功及發布檔案未被更動。不要重跑舊標籤的失敗紀錄，那會沿用舊工作流程。
+- 尚未發布時，修正失敗原因後重跑 `python3 scripts/publish_release.py`，沿用同一提交、同一份簽章的草稿。若提交或簽章雜湊不同，先確認差異，不要覆蓋或發布錯版。缺少簽章時回到本機取得，不在 GitHub 設定 AMO 金鑰。
+- 已發布的版本只下載驗證，不會重簽或改動下載檔。修復 Actions 後可執行 `gh workflow run release.yml --ref main -f version=<版本>`，前提是 `main` 的擴充功能內容仍與該版相同。確認新執行成功，不要重跑沿用舊流程的失敗紀錄。
+- `python3 scripts/publish_release.py --dry-run` 會執行本機測試、簽署與驗證，可能向 AMO 送出新版本，但不會提交、推送或寫入 GitHub。

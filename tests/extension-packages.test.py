@@ -85,10 +85,15 @@ with tempfile.TemporaryDirectory() as temp:
     with checks.assertRaisesRegex(ValueError, '缺少 Mozilla 簽章'):
         build_release.verify_xpi_pair(xpi, release_xpi)
     builder.write_archive(release_xpi, {**firefox_expected, **signatures}, firefox_manifest)
-    with mock.patch.object(sys, 'argv', ['build_release.py', '--output', str(output)]), \
-         mock.patch.object(build_release, 'read_credentials', return_value=(None, None)), \
+    signed_hash = hashlib.sha256(release_xpi.read_bytes()).hexdigest()
+    with mock.patch.object(build_release, 'read_credentials', side_effect=AssertionError('AMO access')), \
          mock.patch.object(build_release, 'sign', side_effect=AssertionError('AMO signing')):
-        checks.assertEqual(build_release.main(), 0)
+        command = ['build_release.py', '--output', str(output), '--signed-sha256']
+        with mock.patch.object(sys, 'argv', [*command, '0' * 64]), checks.assertRaisesRegex(SystemExit, 'SHA-256'):
+            build_release.main()
+        with mock.patch.object(sys, 'argv', [*command, signed_hash]):
+            checks.assertEqual(build_release.main(), 0)
+        checks.assertEqual(hashlib.sha256(release_xpi.read_bytes()).hexdigest(), signed_hash)
     sums = output / 'SHA256SUMS.txt'
     good_sums = sums.read_bytes()
     with mock.patch.object(sys, 'argv', ['build_release.py', '--verify-only', '--output', str(output)]), \
