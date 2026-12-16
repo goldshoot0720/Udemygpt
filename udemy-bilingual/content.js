@@ -6,11 +6,31 @@
   if (!course) return;
   const convertCharacters = OpenCC.Converter({ from: "cn", to: "tw" });
   const toTraditional = text => SubtitleCore.localizeTaiwan(convertCharacters(text));
-  const backgroundColors = {
-    orange: { label: "淡橘色", hex: "#f6c48a", ink: "#3c2614", muted: "#6a4e38", accent: "#7a3208", warning: "#7a3208", line: "#3c261447", control: "#3c2614ad", key: "#ffffff80", caption: "#2f1c0e", english: "#4a3424", mark: "#8a3408" },
-    blue: { label: "淡藍色", hex: "#b7def6", ink: "#123044", muted: "#3d5c74", accent: "#0c4e86", warning: "#7a3208", line: "#12304447", control: "#123044ad", key: "#ffffff80", caption: "#102838", english: "#2c4a60", mark: "#0a4a86" }
+  const warmInk = {
+    ink: "#3c2614", muted: "#6a4e38", accent: "#7a3208",
+    caption: "#2f1c0e", english: "#4a3424", mark: "#8a3408"
   };
-  const defaults = { enabled: true, effect: "glow", color: "orange", size: 25, x: 50, y: 80, offset: 0 };
+  const backgroundColors = {
+    yellow: { label: "淡黃色", hex: "#fff3b0", ...warmInk },
+    green: {
+      label: "淡綠色", hex: "#c5edce", ink: "#153c27", muted: "#395d48", accent: "#105436",
+      caption: "#102e1e", english: "#294d39", mark: "#075936"
+    },
+    pink: {
+      label: "淡粉紅色", hex: "#ffd6e5", ink: "#492035", muted: "#714258", accent: "#86244f",
+      caption: "#391427", english: "#5a3045", mark: "#902050"
+    },
+    orange: { label: "淡橘色", hex: "#f6c48a", ...warmInk },
+    blue: {
+      label: "淡藍色", hex: "#b7def6", ink: "#123044", muted: "#3d5c74", accent: "#0c4e86",
+      caption: "#102838", english: "#2c4a60", mark: "#0a4a86"
+    },
+    gray: {
+      label: "淡灰色", hex: "#e5e7eb", ink: "#252a32", muted: "#4b5563", accent: "#334155",
+      caption: "#191e25", english: "#374151", mark: "#234d75"
+    }
+  };
+  const defaults = { enabled: true, effect: "glow", color: "yellow", size: 25, x: 50, y: 80, offset: 0 };
   let prefs = { ...defaults }, video, player, root, shadow, chineseLine, englishLine, panel, status, toggle;
   let setPanel = () => {};
   let en = [], zh = [], key = "", loaded = false, generation = 0, controller, last = "", savedTimer;
@@ -109,12 +129,18 @@
     }
     .color-picker { margin: 4px 0; padding: 0; min-width: 0; border: 0; }
     .color-picker legend { padding: 0; }
-    .color-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
-    .color-options label {
-      display: inline-flex;
-      align-items: center;
+    .color-options {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
       gap: 6px;
-      padding: 4px 10px;
+      margin-top: 4px;
+    }
+    .color-options label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 4px 8px;
       min-height: 32px;
       border: 1px solid var(--control-line);
       border-radius: 6px;
@@ -152,10 +178,10 @@
       "--ink": theme.ink,
       "--muted": theme.muted,
       "--accent": theme.accent,
-      "--warning": theme.warning,
-      "--line": theme.line,
-      "--control-line": theme.control,
-      "--key": theme.key,
+      "--warning": "#7a3208",
+      "--line": theme.ink + "47",
+      "--control-line": theme.ink + "ad",
+      "--key": "#ffffff80",
       "--caption-ink": theme.caption,
       "--english-ink": theme.english,
       "--mark-ink": theme.mark

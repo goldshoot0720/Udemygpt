@@ -5,6 +5,15 @@ const { webcrypto, createHash } = require('node:crypto');
 const { courses } = require('../udemy-bilingual/courses.js');
 const SubtitleCore = require('../udemy-bilingual/subtitle-core.js');
 
+const subtitleColors = {
+  yellow: ['淡黃色', '#fff3b0', '#3c2614'],
+  green: ['淡綠色', '#c5edce', '#153c27'],
+  pink: ['淡粉紅色', '#ffd6e5', '#492035'],
+  orange: ['淡橘色', '#f6c48a', '#3c2614'],
+  blue: ['淡藍色', '#b7def6', '#123044'],
+  gray: ['淡灰色', '#e5e7eb', '#252a32']
+};
+
 class Element {
   constructor() {
     this.children = new Map(); this.events = {}; this.isConnected = true;
@@ -92,13 +101,15 @@ async function workflow(course, index, withoutEnglish = false, chromium = false,
   await settle();
   const root = nodes.find(node => node.id === 'udemy-bilingual-root'), shadow = root.shadow;
   if (course.id === 1362070) {
-    assert.equal(root.style['--subtitle-background'], storedPrefs?.color === 'blue' ? '#b7def6' : '#f6c48a');
+    const initial = Object.hasOwn(subtitleColors, storedPrefs?.color) ? storedPrefs.color : 'yellow';
+    assert.equal(root.style['--subtitle-background'], subtitleColors[initial][1]);
+    assert.match(shadow.innerHTML, new RegExp(`name="color" value="${initial}" checked`));
     const chooseColor = shadow.querySelector('.color-picker').events.change;
-    for (const [color, expected, ink] of [['blue', '#b7def6', '#123044'], ['orange', '#f6c48a', '#3c2614']]) {
+    for (const [color, [label, expected, ink]] of Object.entries(subtitleColors)) {
+      assert.ok(shadow.innerHTML.includes(`>${label}</label>`));
       chooseColor({ target: { value: color } });
       assert.equal(root.style['--subtitle-background'], expected);
       assert.equal(root.style['--ink'], ink);
-      assert.match(shadow.innerHTML, new RegExp(color === 'blue' ? '淡藍色' : '淡橘色'));
       assert.equal(storage.subtitlePrefs.color, color);
       assert.equal(storage.subtitlePrefs.size, storedPrefs?.size ?? 25);
     }
@@ -180,8 +191,9 @@ async function workflow(course, index, withoutEnglish = false, chromium = false,
   await workflow(courses.find(course=>course.slug==='sveltejs-the-complete-guide'), 100, true);
   for (const [index, course] of courses.entries()) await workflow(course, index, false, true);
   const react = courses.find(course => course.id === 1362070);
-  for (const prefs of [{ size: 30 }, { size: 30, color: 'purple' }, { size: 30, color: 'blue' }]) {
-    await workflow(react, 0, false, false, prefs);
+  await workflow(react, 0, false, false, { size: 30 });
+  for (const color of ['purple', ...Object.keys(subtitleColors)]) {
+    await workflow(react, 0, false, false, { size: 30, color });
   }
   await workflow(courses.find(course=>course.slug==='sveltejs-the-complete-guide'), 100, true, true);
   console.log(`PASS: All ${courses.length} courses load, export and import subtitles with native and Chromium APIs; source fallback, authorization and legacy React storage remain verified.`);
