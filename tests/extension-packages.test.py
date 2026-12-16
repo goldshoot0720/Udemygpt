@@ -77,4 +77,44 @@ with tempfile.TemporaryDirectory() as temp:
     for line in (output / 'SHA256SUMS.txt').read_text().splitlines():
         checksum, name = line.split('  ')
         assert hashlib.sha256((output / name).read_bytes()).hexdigest() == checksum
-print('PASS: Reproducible Firefox/Chrome/Edge/Safari-source ZIPs, scripts/manifests, no course media or secrets, and SHA-256 checksums.')
+    # A locally signed release must be verifiable on a runner with no AMO key.
+    version = firefox_manifest['version']
+    signed.unlink()
+    release_xpi = output / f'udemy-bilingual-firefox-{version}-signed.xpi'
+    builder.write_archive(release_xpi, {**firefox_expected, **signatures, 'META-INF/mozilla.rsa': b''}, firefox_manifest)
+    with checks.assertRaisesRegex(ValueError, '缺少 Mozilla 簽章'):
+        build_release.verify_xpi_pair(xpi, release_xpi)
+    builder.write_archive(release_xpi, {**firefox_expected, **signatures}, firefox_manifest)
+    with mock.patch.object(sys, 'argv', ['build_release.py', '--output', str(output)]), \
+         mock.patch.object(build_release, 'read_credentials', return_value=(None, None)), \
+         mock.patch.object(build_release, 'sign', side_effect=AssertionError('AMO signing')):
+        checks.assertEqual(build_release.main(), 0)
+    sums = output / 'SHA256SUMS.txt'
+    good_sums = sums.read_bytes()
+    with mock.patch.object(sys, 'argv', ['build_release.py', '--verify-only', '--output', str(output)]), \
+         mock.patch.object(build_release, 'read_credentials', side_effect=AssertionError('AMO access')), \
+         mock.patch.object(build_release, 'build', side_effect=AssertionError('rebuild')):
+        checks.assertEqual(build_release.main(), 0)
+    checks.assertEqual(sums.read_bytes(), good_sums)
+    sums.write_bytes(good_sums.replace(b'INSTALL.md', b'unknown.md'))
+    with checks.assertRaisesRegex(ValueError, 'SHA256SUMS'):
+        build_release.verify_release(output, version)
+    sums.write_bytes(good_sums)
+    (output / 'INSTALL.md').write_bytes(b'bad download')
+    with checks.assertRaisesRegex(ValueError, 'SHA256SUMS'):
+        build_release.verify_release(output, version)
+    (output / 'INSTALL.md').write_bytes(original['INSTALL.md'])
+    firefox_zip = output / f'udemy-bilingual-firefox-{version}.zip'
+    firefox_zip.write_bytes(b'wrong ZIP')
+    build_release.write_checksums(output)
+    with checks.assertRaisesRegex(ValueError, 'ZIP'):
+        build_release.verify_release(output, version)
+    firefox_zip.write_bytes(original[firefox_zip.name])
+    sums.write_bytes(good_sums)
+    with mock.patch.object(build_release, 'package_files', return_value=(firefox_manifest, {})), \
+         checks.assertRaisesRegex(ValueError, '原始碼'):
+        build_release.verify_release(output, version)
+    release_xpi.unlink()
+    with checks.assertRaisesRegex(ValueError, 'signed.xpi'):
+        build_release.verify_release(output, version)
+print('PASS: Reproducible browser packages, offline XPI reuse, release verification and SHA-256 checksums.')

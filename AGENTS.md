@@ -35,3 +35,13 @@
 ## GitHub Release
 
 使用者說「自動releases」或「自動發布」時，依 `udemy-bilingual/manifest.json` 的版本準備 `releases/v<版本>.md`，執行測試並建置套件。確認上述兩份 Firefox XPI 通過驗證後，從本次已推送的提交發布 GitHub Release。附上兩份 XPI、各瀏覽器 ZIP、`INSTALL.md` 和 `SHA256SUMS.txt`，核對發布檔案並回覆連結。
+
+### GitHub Actions 顯示缺少 AMO 憑證
+
+本機發布 Release 會建立標籤，可能再觸發一次 `.github/workflows/release.yml`。先確認同版 Release 的狀態，再決定是否需要簽署。
+
+- **已發布**時，Actions 下載該版八份檔案，執行 `python3 scripts/build_release.py --verify-only`。檢查 SHA-256、兩份 XPI、Firefox ZIP 和各瀏覽器套件與原始碼是否相符。此流程不讀取 AMO 憑證、不重簽、不覆寫發布檔。驗證失敗時先處理缺檔或內容差異。
+- **草稿已有同版簽章檔**時，Actions 使用草稿的 `-signed.xpi` 建置其餘套件，通過相同檢查後才發布。若尚未設定雲端簽署，在本機依上方步驟取得簽章檔，將它上傳到對應版本的 GitHub Release 草稿，再從包含本次程式碼的分支執行 Release 工作流程。
+- **沒有可用簽章檔**時，雲端簽署需要同時具備 `AMO_JWT_ISSUER` 和 `AMO_JWT_SECRET` 兩項 Actions Secrets。缺任一項就停止發布，改用本機簽署。保留本機金鑰檔，不把金鑰寫進儲存庫、命令列參數、紀錄或發布檔。
+
+修復工作流程後，使用 `gh workflow run release.yml --ref main -f version=<版本>` 從更新後的 `main` 驗證，確認該次執行成功及發布檔案未被更動。不要重跑舊標籤的失敗紀錄，那會沿用舊工作流程。

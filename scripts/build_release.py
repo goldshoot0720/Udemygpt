@@ -9,6 +9,7 @@ Signing needs an AMO unlisted-signing credential. Supply it either way:
     export AMO_JWT_ISSUER='user:xxxx:yy' AMO_JWT_SECRET='...'
     python3 scripts/build_release.py --key-file ~/.config/udemy-bilingual/amo-key.txt
 
+Use --verify-only to check a downloaded release against the checkout without AMO.
 The key file is read from outside this repository and is never written to it.
 An incomplete release exits with an error. Pass --unsigned-only explicitly for local testing.
 """
@@ -98,7 +99,8 @@ def verify_xpi_pair(unsigned, signed):
         payload = set(original.namelist())
         members = [entry.filename for entry in stamped.infolist() if not entry.is_dir()]
         signature = {name for name in members if name.startswith('META-INF/')}
-        if not {'META-INF/mozilla.rsa', 'META-INF/mozilla.sf', 'META-INF/manifest.mf'} <= signature:
+        required = {'META-INF/mozilla.rsa', 'META-INF/mozilla.sf', 'META-INF/manifest.mf'}
+        if not required <= signature or any(not stamped.getinfo(name).file_size for name in required):
             raise ValueError('簽署版 XPI 缺少 Mozilla 簽章。')
         if len(set(members)) != len(members) or set(members) - signature != payload:
             raise ValueError('兩份 XPI 的檔案清單不同。請確認版本與原始碼。')
@@ -122,20 +124,57 @@ def write_checksums(output_dir):
     return sums
 
 
+def verify_release(output, version):
+    """Verify downloaded assets against this checkout without rebuilding or using AMO."""
+    base = f'udemy-bilingual-firefox-{version}'
+    signed = output / f'{base}-signed.xpi'
+    unsigned = output / f'{base}-UNSIGNED-DO-NOT-INSTALL.xpi'
+    archives = {
+        browser: output / f'udemy-bilingual-{suffix}-{version}.zip'
+        for browser, suffix in [('firefox', 'firefox'), ('chrome', 'chrome'),
+                                ('edge', 'edge'), ('safari', 'safari-source')]
+    }
+    assets = [signed, unsigned, *archives.values(), output / 'INSTALL.md']
+    sums = output / 'SHA256SUMS.txt'
+    for path in [*assets, sums]:
+        if not path.is_file():
+            raise ValueError(f'缺少發布檔案 {path.name}')
+    # Only hash known filenames. Never open paths supplied by a downloaded checksum file.
+    expected = [f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}' for p in assets]
+    if sorted(sums.read_text(encoding='utf-8').splitlines()) != sorted(expected):
+        raise ValueError('SHA256SUMS.txt 的檔名或校驗碼與發布檔案不符。')
+    if unsigned.read_bytes() != archives['firefox'].read_bytes():
+        raise ValueError('未簽署 XPI 與 Firefox ZIP 內容不一致。')
+    verify_xpi_pair(unsigned, signed)
+    # ZIP compression may differ across build platforms. Compare the unpacked files.
+    for browser, path in archives.items():
+        _, files = package_files(browser)
+        with ZipFile(path) as archive:
+            if sorted(archive.namelist()) != sorted(files) or any(
+                    archive.read(name) != data for name, data in files.items()):
+                raise ValueError(f'{path.name} 與目前原始碼不符。')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', help='output directory; defaults to dist/v版本/')
     parser.add_argument('--key-file', help='file outside this repo holding the AMO issuer on line 1 and secret on line 2')
     parser.add_argument('--timeout', type=int, default=300000, help='signing timeout in milliseconds')
-    parser.add_argument('--resign', action='store_true',
-                        help='retrieve a fresh signed XPI from AMO even when a cached copy exists')
     parser.add_argument('--wait', type=int, default=1800, help='seconds to wait for an existing AMO submission')
-    parser.add_argument('--unsigned-only', action='store_true', help='local testing only: skip the release signing step')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--resign', action='store_true',
+                      help='retrieve a fresh signed XPI from AMO even when a cached copy exists')
+    mode.add_argument('--unsigned-only', action='store_true', help='local testing only: skip the release signing step')
+    mode.add_argument('--verify-only', action='store_true', help='check an existing release without signing or writing files')
     args = parser.parse_args()
 
     version = json.loads((ROOT / 'udemy-bilingual/manifest.json').read_text(encoding='utf-8'))['version']
     base = ROOT / 'dist' / 'dev' if args.unsigned_only else ROOT / 'dist'
     output = Path(args.output).expanduser() if args.output else base / f'v{version}'
+    if args.verify_only:
+        verify_release(output, version)
+        print(f'v{version} 發布檔案、簽章套件內容及 SHA-256 驗證通過。')
+        return 0
     build(output)
     if args.unsigned_only:
         print('已產生暫時測試用套件。')
