@@ -2,7 +2,7 @@
 
 ## Firefox 顯示「因為此附加元件尚未經過驗證，無法安裝」
 
-使用者貼出這段文字或截圖，或在 Finder 選到 `-UNSIGNED-DO-NOT-INSTALL.xpi` 或 Firefox ZIP 時，先確認檔名和版本。截圖沒顯示檔名時，不要斷言使用者選了哪個檔。保留現有附加元件和已匯入的譯文，不要求移除重裝或關閉 Firefox 的簽章驗證。
+使用者貼出這段文字或截圖，或在 Finder 選到 `-UNSIGNED-DO-NOT-INSTALL.xpi` 或 Firefox ZIP 時，先確認檔名和版本。截圖沒顯示檔名時，不要斷言使用者選了哪個檔。保留現有附加元件、已匯入的譯文及字幕設定，不要求移除重裝或關閉 Firefox 的簽章驗證。
 
 - **一般安裝**只提供驗證過的 `udemy-bilingual-firefox-<版本>-signed.xpi` 絕對路徑。在 Firefox「附加元件與主題」右上角按齒輪，選「從檔案安裝附加元件」，選取簽章檔，再重新整理 Udemy 播放器。若選到的已是簽章檔，先核對 SHA-256 和版本，損毀時重新下載原檔。
 - **暫時測試**才使用 `-UNSIGNED-DO-NOT-INSTALL.xpi`。在 `about:debugging#/runtime/this-firefox` 按「載入暫用附加元件」。關閉 Firefox 後暫用版本會移除。不要雙擊未簽章檔，也不要把 ZIP 改名當成簽章檔。
@@ -40,7 +40,18 @@
 2. 腳本先跑測試，使用本機 `~/.config/udemy-bilingual/amo-key.txt` 透過 AMO 取得正式簽章，再驗證兩份 XPI、Firefox ZIP 和校驗碼。金鑰只留在本機，不放進 Git、GitHub Actions Secrets、草稿或紀錄。簽署失敗時依上方 AMO 排隊或 HTTP 403 步驟處理。
 3. 本機腳本提交並推送至 `origin/main`，以遠端確認過的提交雜湊建立同版 Release 草稿。只上傳 `-signed.xpi`，再把版本號與簽章檔的 SHA-256 傳給 `.github/workflows/release.yml`。不要預先推送版本標籤或從本機直接公開 Release。
 4. Actions 核對草稿的目標提交、版本及本機簽章檔雜湊，使用該檔離線建置其餘套件。執行 `python3 scripts/build_release.py --verify-only` 驗證內容後，補齊四份 ZIP、未簽章 XPI、`INSTALL.md` 和 `SHA256SUMS.txt`。確認草稿上的八份檔案與本次建置的 SHA-256 全部一致後才公開。Actions 不讀取 AMO 憑證，也不重新簽署。
-5. 腳本等待本次 Actions 執行成功，確認標籤指向預期提交，重新下載並驗證公開檔案。回覆 Release 連結、Actions 結果及正式簽章版安裝方式。
+5. 腳本等待本次 Actions 執行成功，確認標籤指向預期提交，重新下載並驗證公開檔案。驗證通過後，執行發布的 Codex 依下一節自動升級本機 Firefox，無須等使用者另行要求。
+
+### 發布後自動升級本機 Firefox
+
+只處理已公開的正式版。草稿、預覽版、`--dry-run`、發布失敗或驗證未通過時，維持現有安裝。若發布後中斷，重新驗證同版公開檔案後從這裡續做。
+
+1. 在 Firefox 原有設定檔開啟 `about:addons`，確認擴充功能 ID 為 `udemy-bilingual@local.personal`，記下版本和啟用狀態。同版跳到步驟 4。若本機版本較新、找不到原設定檔或 ID 不符，保留現況並回報。
+2. 選一堂已匯入譯文的 Udemy 講座，記下課程與講座 ID、雙語字幕段數、字幕開關、底色、效果、字體大小、水平與垂直位置、時間校正。無可比對的講座時仍可升級，回報時註明未實測的項目。
+3. 確認 `dist/v<版本>/udemy-bilingual-firefox-<版本>-signed.xpi` 的 SHA-256 與該版公開檔一致，包內版本、ID 和 Mozilla 簽章均通過核對。在同一設定檔開啟該檔的 `file://` 網址，或用「從檔案安裝附加元件」選取該檔，完成原地升級。保留原權限與隱私瀏覽選項。
+4. 在 `about:addons` 確認版本與 Release 相同且啟用狀態不變。重新整理同一講座，核對雙語字幕段數、顯示狀態及各項設定。回覆 Release 連結、Actions 結果、本機升級前後版本及實際核對範圍。
+
+保留 `browser.storage.local` 內所有課程的譯文、原文及 `subtitlePrefs`。淡黃色只作為未設定時的預設值。禁止先移除擴充功能、清空儲存區、重設偏好或以重新匯入取代驗證。若無法操作 Firefox、遇到需本人確認的新權限或資料不符，分別回報安裝與資料驗證進度、原因及已驗證的簽章檔絕對路徑，不要為本機問題重新發布。
 
 ### 中斷、重跑與缺少 AMO 憑證
 
