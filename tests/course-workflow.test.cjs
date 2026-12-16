@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const { setTimeout: delay } = require('node:timers/promises');
 const { webcrypto, createHash } = require('node:crypto');
 const { courses } = require('../udemy-bilingual/courses.js');
 const SubtitleCore = require('../udemy-bilingual/subtitle-core.js');
@@ -38,13 +39,22 @@ class Element {
   getContext() { return { measureText: () => ({ width: 100 }) }; }
   click() { this.events.click?.(); }
 }
-const settle = async () => { for (let i = 0; i < 25; i++) await new Promise(setImmediate); };
 
 async function workflow(course, index, withoutEnglish = false, chromium = false, storedPrefs) {
   let captionAvailable = !withoutEnglish, playbackText = 'Hello world', denied = false;
   const courseId = course.id || 8000000 + index, lectureId = '123';
   const video = new Element(); video.player = new Element(); video.currentTime = 1.5;
   const nodes = [], downloads = [], storage = {}, requests = [];
+  // Web Crypto can finish after any number of event-loop turns on a busy runner.
+  async function waitForLoad() {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const root = nodes.find(node => node.id === 'udemy-bilingual-root');
+      if (root?.dataset.status) return root;
+      await delay(1);
+    }
+    assert.fail(`Subtitle load timed out for ${course.slug} (chromium=${chromium})`);
+  }
   if (storedPrefs) storage.subtitlePrefs = { ...storedPrefs };
   const document = {
     head: new Element(), body: new Element(), title: 'Fixture lecture', fullscreenElement: null,
@@ -98,8 +108,13 @@ async function workflow(course, index, withoutEnglish = false, chromium = false,
   vm.runInContext(fs.readFileSync(require.resolve('../udemy-bilingual/courses.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../udemy-bilingual/course-time.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(require.resolve('../udemy-bilingual/content.js'), 'utf8'), context);
-  await settle();
-  const root = nodes.find(node => node.id === 'udemy-bilingual-root'), shadow = root.shadow;
+  const root = await waitForLoad(), shadow = root.shadow;
+  async function retry() {
+    // A retry can finish with the same status as the previous request.
+    delete root.dataset.status;
+    shadow.querySelector('.retry').events.click();
+    await waitForLoad();
+  }
   if (course.id === 1362070) {
     const initial = Object.hasOwn(subtitleColors, storedPrefs?.color) ? storedPrefs.color : 'yellow';
     assert.equal(root.style['--subtitle-background'], subtitleColors[initial][1]);
@@ -124,11 +139,11 @@ async function workflow(course, index, withoutEnglish = false, chromium = false,
     assert.equal(Object.keys(storage).length, 0);
     // Without a supplemental import the lecture can only recover from the official caption track.
     denied = true;
-    shadow.querySelector('.retry').events.click(); await settle();
+    await retry();
     assert.equal(root.dataset.status,'error');
     assert.match(shadow.querySelector('.status').textContent,/403/);
     denied = false; captionAvailable = true; playbackText = 'Official English';
-    shadow.querySelector('.retry').events.click(); await settle();
+    await retry();
     assert.equal(root.dataset.source,'udemy-caption');
     assert.equal(root.dataset.status,'english-only');
     await shadow.querySelector('.export-current').events.click();
@@ -170,19 +185,20 @@ async function workflow(course, index, withoutEnglish = false, chromium = false,
   assert.equal(Object.keys(storage).length, storedBeforeWrongImport);
   const changeEvent = upload(translated);
   const fileInput = changeEvent.target;
+  delete root.dataset.status;
   const importDone = shadow.querySelector('.import-file').events.change(changeEvent);
   // Shadow DOM clears the event target after dispatch, before the file read finishes.
   changeEvent.target = null;
   await importDone;
   assert.equal(fileInput.value, '');
-  await settle();
+  await waitForLoad();
   assert.ok(storage[`translation:${courseId}:${lectureId}`]);
   assert.equal(root.dataset.status, 'bilingual-ready');
   assert.equal(shadow.querySelector('.toggle').textContent, '中英 CC ✓');
   if (course.id === 1362070) {
     storage[`translation:${lectureId}`] = storage[`translation:${courseId}:${lectureId}`];
     delete storage[`translation:${courseId}:${lectureId}`];
-    shadow.querySelector('.retry').events.click(); await settle();
+    await retry();
     assert.equal(root.dataset.status, 'bilingual-ready');
   }
 }
